@@ -75,6 +75,8 @@ interface TranslateResult {
   langPair: 'en|zh-CN' | 'zh-CN|en';
   matches: TranslationMatch[];
   chunkCount: number;
+  mergedBreaks: number;
+  protectedLatexCount: number;
 }
 
 interface VocabItem {
@@ -140,8 +142,8 @@ function splitIntoChunks(text: string, maxLen = CHUNK_MAX_CHARS): string[] {
   while (remaining.length > maxLen) {
     const slice = remaining.slice(0, maxLen);
     let cut = -1;
-    // Prefer newline, then sentence terminator, then clause punctuation, then space
-    for (const pattern of ['\n', '。', '！', '？', '. ', '! ', '? ', '；', '; ', '，', ', ', ' ']) {
+    // Prefer double-newline paragraph breaks, then sentence terminators, then clause punctuation, then space
+    for (const pattern of ['\n\n', '\n', '。', '！', '？', '. ', '! ', '? ', '；', '; ', '，', ', ', ' ']) {
       const idx = slice.lastIndexOf(pattern);
       if (idx >= Math.floor(maxLen * 0.35)) {
         cut = idx + pattern.length;
@@ -155,6 +157,83 @@ function splitIntoChunks(text: string, maxLen = CHUNK_MAX_CHARS): string[] {
   }
   if (remaining) chunks.push(remaining);
   return chunks;
+}
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+const LATEX_TOKEN_RE = /~?\\(?:cite[a-zA-Z]*|ref|eqref|autoref|cref|Cref|pageref|label)\{[^}]*\}|\$[^$\n]+\$/g;
+
+interface PreprocessResult {
+  text: string;
+  mergedBreaks: number;
+  placeholders: { token: string; raw: string }[];
+}
+
+function preprocessForTranslation(
+  input: string,
+  mergeSoftBreaks: boolean,
+  protectLatex: boolean
+): PreprocessResult {
+  let working = input.replace(/\r\n/g, '\n').trim();
+  let mergedBreaks = 0;
+
+  if (mergeSoftBreaks) {
+    // Merge hyphenated PDF/LaTeX line breaks first: "commu-\nnication" -> "communication"
+    working = working.replace(/([a-zA-Z])-\n[ \t]*([a-zA-Z])/g, (_, a: string, b: string) => {
+      mergedBreaks++;
+      return `${a}${b}`;
+    });
+
+    // Split on true blank lines (paragraph boundaries), keep single lines inside a paragraph merged
+    const paragraphs = working.split(/\n[ \t]*\n+/);
+    const mergedParagraphs = paragraphs.map((para) => {
+      const lines = para
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length <= 1) return lines.join('');
+
+      let out = lines[0];
+      for (let i = 1; i < lines.length; i++) {
+        const nextLine = lines[i];
+        // Keep intentional list items on their own line
+        if (/^([-*•]|\d+[.)])\s+/.test(nextLine)) {
+          out += `\n${nextLine}`;
+          continue;
+        }
+        const prevChar = out.slice(-1);
+        const firstNextChar = nextLine[0] ?? '';
+        const needsSpace = !(CJK_CHAR_RE.test(prevChar) && CJK_CHAR_RE.test(firstNextChar));
+        out += (needsSpace ? ' ' : '') + nextLine;
+        mergedBreaks++;
+      }
+      return out;
+    });
+    working = mergedParagraphs.filter(Boolean).join('\n\n');
+  }
+
+  const placeholders: { token: string; raw: string }[] = [];
+  if (protectLatex) {
+    working = working.replace(LATEX_TOKEN_RE, (match) => {
+      const idx = placeholders.length;
+      // Use a bracketed numeric marker that MT engines pass through cleanly without translating
+      const token = `[[X${idx}]]`;
+      placeholders.push({ token, raw: match });
+      return token;
+    });
+  }
+
+  return { text: working, mergedBreaks, placeholders };
+}
+
+function restorePlaceholders(text: string, placeholders: { token: string; raw: string }[]): string {
+  let out = text;
+  for (const { token, raw } of placeholders) {
+    // Allow optional whitespace injected by MT around brackets/index
+    const idx = token.slice(3, -2);
+    const flexible = new RegExp(`\\s*\\[\\[\\s*[Xx]\\s*${idx}\\s*\\]\\]`, 'g');
+    out = out.replace(flexible, () => raw);
+  }
+  return out;
 }
 
 function csvEscape(val: string): string {
@@ -176,6 +255,8 @@ export function TranslateTool() {
   const [input, setInput] = useState('ephemeral');
   const [direction, setDirection] = useState<Direction>('auto');
   const [modeOverride, setModeOverride] = useState<ModeOverride>('auto');
+  const [mergeSoftBreaks, setMergeSoftBreaks] = useState(true);
+  const [protectLatex, setProtectLatex] = useState(true);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -316,52 +397,72 @@ export function TranslateTool() {
   };
 
   const runTranslate = async (text: string, pair: 'en|zh-CN' | 'zh-CN|en', signal: AbortSignal) => {
-    const chunks = splitIntoChunks(text);
-    if (chunks.length === 0) throw new Error('请输入要翻译的内容');
+    const { text: preparedText, mergedBreaks, placeholders } = preprocessForTranslation(
+      text,
+      mergeSoftBreaks,
+      protectLatex
+    );
+    const paragraphs = preparedText.split(/\n\n+/).filter((p) => p.trim());
+    if (paragraphs.length === 0) throw new Error('请输入要翻译的内容');
 
-    const translatedParts: string[] = [];
+    const translatedParagraphs: string[] = [];
     let firstMatches: TranslationMatch[] = [];
+    let totalChunks = 0;
 
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
-      const url = `/api/translate?q=${encodeURIComponent(chunk)}&langpair=${encodeURIComponent(pair)}`;
-      const res = await fetch(url, { signal });
-      if (res.status === 429) {
-        throw new Error('当前免费翻译接口请求过于频繁，请稍后再试。');
-      }
-      if (!res.ok) {
-        throw new Error(`翻译接口异常（HTTP ${res.status}），请稍后重试。`);
-      }
-      const data = await res.json();
-      if (data?.quotaFinished) {
-        throw new Error('今日免费翻译公共额度已用完，请明日再试或使用英文词典查词。');
-      }
-      if (data?.responseStatus && Number(data.responseStatus) >= 400) {
-        throw new Error(data?.responseDetails || `翻译失败（状态码 ${data.responseStatus}）`);
-      }
-      const translated = String(data?.responseData?.translatedText ?? '').trim();
-      translatedParts.push(translated);
+    for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+      const chunks = splitIntoChunks(paragraphs[pIdx]);
+      const chunkOutputs: string[] = [];
 
-      if (i === 0 && Array.isArray(data?.matches)) {
-        const seen = new Set<string>([translated.toLowerCase()]);
-        firstMatches = data.matches
-          .filter((m: TranslationMatch) => {
-            const t = (m?.translation || '').trim();
-            if (!t || seen.has(t.toLowerCase())) return false;
-            seen.add(t.toLowerCase());
-            return true;
-          })
-          .slice(0, 4);
+      for (let i = 0; i < chunks.length; i++) {
+        totalChunks++;
+        const chunk = chunks[i];
+        const url = `/api/translate?q=${encodeURIComponent(chunk)}&langpair=${encodeURIComponent(pair)}`;
+        const res = await fetch(url, { signal });
+        if (res.status === 429) {
+          throw new Error('当前免费翻译接口请求过于频繁，请稍后再试。');
+        }
+        if (!res.ok) {
+          throw new Error(`翻译接口异常（HTTP ${res.status}），请稍后重试。`);
+        }
+        const data = await res.json();
+        if (data?.quotaFinished) {
+          throw new Error('今日免费翻译公共额度已用完，请明日再试或使用英文词典查词。');
+        }
+        if (data?.responseStatus && Number(data.responseStatus) >= 400) {
+          throw new Error(data?.responseDetails || `翻译失败（状态码 ${data.responseStatus}）`);
+        }
+        const translatedRaw = String(data?.responseData?.translatedText ?? '').trim();
+        chunkOutputs.push(restorePlaceholders(translatedRaw, placeholders));
+
+        if (pIdx === 0 && i === 0 && Array.isArray(data?.matches)) {
+          const seen = new Set<string>([translatedRaw.toLowerCase()]);
+          firstMatches = data.matches
+            .filter((m: TranslationMatch) => {
+              const t = (m?.translation || '').trim();
+              if (!t || seen.has(t.toLowerCase())) return false;
+              seen.add(t.toLowerCase());
+              return true;
+            })
+            .map((m: TranslationMatch) => ({
+              ...m,
+              translation: restorePlaceholders(m.translation, placeholders),
+            }))
+            .slice(0, 4);
+        }
       }
+
+      const sep = pair === 'zh-CN|en' ? ' ' : '';
+      translatedParagraphs.push(chunkOutputs.join(sep).trim());
     }
 
-    const sep = pair === 'zh-CN|en' ? ' ' : '';
     const result: TranslateResult = {
       sourceText: text.trim(),
-      translatedText: translatedParts.join(sep).trim(),
+      translatedText: translatedParagraphs.join('\n\n').trim(),
       langPair: pair,
       matches: firstMatches,
-      chunkCount: chunks.length,
+      chunkCount: totalChunks,
+      mergedBreaks,
+      protectedLatexCount: placeholders.length,
     };
     setTransResult(result);
     setDictResult(null);
@@ -672,7 +773,7 @@ export function TranslateTool() {
           {/* Input Panel */}
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={direction}
                   onChange={(e) => setDirection(e.target.value as Direction)}
@@ -693,6 +794,24 @@ export function TranslateTool() {
                   <ArrowLeftRight className="w-3.5 h-3.5" />
                   互换
                 </button>
+                <label className="inline-flex items-center gap-1.5 px-2 text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={mergeSoftBreaks}
+                    onChange={(e) => setMergeSoftBreaks(e.target.checked)}
+                    className="rounded accent-sky-500"
+                  />
+                  智能合并换行（PDF/LaTeX）
+                </label>
+                <label className="inline-flex items-center gap-1.5 px-1 text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={protectLatex}
+                    onChange={(e) => setProtectLatex(e.target.checked)}
+                    className="rounded accent-sky-500"
+                  />
+                  保护引用/公式
+                </label>
               </div>
               <span className="text-slate-400">
                 {resolvedMode === 'dict' ? '当前模式：单词词典' : '当前模式：句段翻译'} · {input.length} 字符
@@ -998,8 +1117,18 @@ export function TranslateTool() {
           {transResult && (
             <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80">
-                <div className="flex items-center gap-2 text-xs font-semibold">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
                   <span>{transResult.langPair === 'en|zh-CN' ? '英译中结果' : '中译英结果'}</span>
+                  {transResult.mergedBreaks > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-normal">
+                      已合并 {transResult.mergedBreaks} 处段内换行
+                    </span>
+                  )}
+                  {transResult.protectedLatexCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 font-normal">
+                      已保护 {transResult.protectedLatexCount} 处 LaTeX 引用/公式
+                    </span>
+                  )}
                   {transResult.chunkCount > 1 && (
                     <span className="px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 font-normal">
                       长文自动分 {transResult.chunkCount} 段完成
