@@ -13,6 +13,7 @@ import { LinuxCheatSheetTool } from './tools/LinuxCheatSheetTool';
 import { JsonTool } from './tools/JsonTool';
 import { TimestampTool } from './tools/TimestampTool';
 import { RegexTool } from './tools/RegexTool';
+import { TranslateTool } from './tools/TranslateTool';
 import { CronTool } from './tools/CronTool';
 import { SubnetTool } from './tools/SubnetTool';
 import { QrCodeTool } from './tools/QrCodeTool';
@@ -125,6 +126,8 @@ export default function App() {
         return <TimestampTool />;
       case 'regex':
         return <RegexTool />;
+      case 'translate':
+        return <TranslateTool />;
       case 'cron':
         return <CronTool />;
       case 'subnet':

@@ -7,6 +7,7 @@ import {
   FileDiff,
   Hash,
   KeyRound,
+  Languages,
   Lock,
   Network,
   QrCode,
@@ -28,6 +29,7 @@ export const TOOL_ICONS: Record<Exclude<ToolId, 'home'>, React.ComponentType<{ c
   json: Braces,
   timestamp: Clock,
   regex: Regex,
+  translate: Languages,
   cron: CalendarClock,
   subnet: Network,
   qrcode: QrCode,
@@ -104,7 +106,7 @@ export function HomeDashboard({ favorites, recent, onSelect, onToggleFavorite }:
         <div className="relative z-10 max-w-2xl space-y-3">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
             <ShieldCheck className="w-3.5 h-3.5" />
-            100% 浏览器本地计算 · 无服务器上传 · 开源自托管
+            绝大多数工具纯本地计算 · 词典与翻译走自有反代不存内容
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">DevBox 开发者与运维工具箱</h1>
           <p className="text-sm text-slate-300 leading-relaxed">

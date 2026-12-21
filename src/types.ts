@@ -11,6 +11,7 @@ export type ToolId =
   | 'json'
   | 'timestamp'
   | 'regex'
+  | 'translate'
   | 'cron'
   | 'subnet'
   | 'qrcode';
@@ -23,6 +24,7 @@ export interface ToolMeta {
   category: ToolCategory;
   keywords: string[];
   accent: string;
+  isOnline?: boolean;
 }
 
 export const CATEGORY_LABELS: Record<ToolCategory, string> = {
@@ -112,6 +114,16 @@ export const TOOLS: ToolMeta[] = [
     category: 'dev',
     keywords: ['regex', 'regexp', 'pattern', 'match', '正则', '匹配', '替换'],
     accent: 'text-fuchsia-500',
+  },
+  {
+    id: 'translate',
+    name: '英文词典与中英互译',
+    shortName: '词典与翻译',
+    description: '英文单词中英释义、英美双音标与真人发音、中英互译及生词本收藏导出',
+    category: 'dev',
+    keywords: ['translate', 'dict', 'dictionary', 'english', 'chinese', 'pronunciation', 'vocab', '翻译', '词典', '单词', '音标', '发音', '生词本', '中译英', '英译中'],
+    accent: 'text-sky-500',
+    isOnline: true,
   },
   {
     id: 'cron',

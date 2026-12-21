@@ -1,4 +1,4 @@
-import { ShieldCheck, Star } from 'lucide-react';
+import { Globe, ShieldCheck, Star } from 'lucide-react';
 import type { ToolMeta } from '../types';
 
 interface ToolHeaderProps {
@@ -28,10 +28,17 @@ export function ToolHeader({ tool, isFavorite, onToggleFavorite, actions }: Tool
           >
             <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-400' : ''}`} />
           </button>
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
-            <ShieldCheck className="w-3 h-3" />
-            本地计算 · 零上传
-          </span>
+          {tool.isOnline ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20">
+              <Globe className="w-3 h-3" />
+              联网查询 · 不存内容
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+              <ShieldCheck className="w-3 h-3" />
+              本地计算 · 零上传
+            </span>
+          )}
         </div>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{tool.description}</p>
       </div>

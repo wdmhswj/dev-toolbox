@@ -155,6 +155,18 @@ sudo certbot renew --dry-run --no-random-sleep-on-renew --cert-name "${DOMAIN}"
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
+### 附：启用「词典与翻译」Nginx 轻量反代缓存
+
+词典与翻译工具走同源反代以解决 CORS、缓存高频查词并保护免费额度（无后端进程）：
+
+```bash
+sudo mkdir -p /var/cache/nginx/devbox_translate /etc/nginx/snippets
+sudo chown -R www-data:www-data /var/cache/nginx/devbox_translate
+sudo cp deploy/nginx-translate-http.conf /etc/nginx/conf.d/devbox-translate.conf
+sudo cp deploy/nginx-translate-locations.conf /etc/nginx/snippets/devbox-translate-locations.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
 ### 场景 B：443 端口被占用（如 `xray`），使用 8443 + Cloudflare 隐藏端口
 
 当前 `gcp-dev`（`tools.yuanqiyuanluo.top`）采用的就是此方案：
